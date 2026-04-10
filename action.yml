@@ -1,0 +1,104 @@
+name: 'Setup DevHelm CLI'
+description: 'Install and configure the DevHelm CLI for monitoring-as-code workflows'
+author: 'DevHelm'
+
+branding:
+  icon: terminal
+  color: blue
+
+inputs:
+  devhelm-version:
+    description: 'CLI version to install — exact semver (e.g. "0.1.4") or "latest"'
+    required: false
+    default: 'latest'
+  api-token:
+    description: 'DevHelm API token (recommended: pass via secrets.DEVHELM_API_TOKEN)'
+    required: false
+  api-url:
+    description: 'DevHelm API base URL (default: https://api.devhelm.io)'
+    required: false
+  org-id:
+    description: 'Organization ID for multi-org accounts'
+    required: false
+  workspace-id:
+    description: 'Workspace ID for multi-workspace accounts'
+    required: false
+  verify-connection:
+    description: 'Run "devhelm auth me" after setup to verify credentials work'
+    required: false
+    default: 'false'
+  node-version:
+    description: 'Node.js version to use if actions/setup-node was not called before this action. Set to empty string to skip auto-setup.'
+    required: false
+    default: '20'
+
+outputs:
+  devhelm-version:
+    description: 'Installed CLI version (semver only, e.g. "0.1.4")'
+    value: ${{ steps.install.outputs.version }}
+  cache-hit:
+    description: 'Whether the npm cache was restored'
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure Node.js is available
+      if: inputs.node-version != ''
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Validate Node.js
+      shell: bash
+      run: |
+        if ! command -v node &>/dev/null; then
+          echo "::error::Node.js is required. Either set input 'node-version' or run actions/setup-node before this action."
+          exit 1
+        fi
+        NODE_MAJOR=$(node -v | sed 's/v\([0-9]*\).*/\1/')
+        if (( NODE_MAJOR < 18 )); then
+          echo "::error::DevHelm CLI requires Node.js >= 18 (found $(node -v))"
+          exit 1
+        fi
+
+    - name: Restore npm cache
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: ${{ runner.os }}-devhelm-${{ inputs.devhelm-version }}
+
+    - name: Install DevHelm CLI
+      id: install
+      shell: bash
+      run: |
+        echo "::group::Installing devhelm@${{ inputs.devhelm-version }}"
+        npm install -g devhelm@${{ inputs.devhelm-version }} 2>&1
+        echo "::endgroup::"
+
+        RAW=$(devhelm --version)
+        VERSION=$(echo "$RAW" | awk '{print $1}' | sed 's|.*/||')
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "Installed devhelm $VERSION"
+
+    - name: Export environment variables
+      shell: bash
+      env:
+        INPUT_TOKEN: ${{ inputs.api-token }}
+        INPUT_URL: ${{ inputs.api-url }}
+        INPUT_ORG: ${{ inputs.org-id }}
+        INPUT_WS: ${{ inputs.workspace-id }}
+      run: |
+        [[ -n "$INPUT_TOKEN" ]] && echo "DEVHELM_API_TOKEN=$INPUT_TOKEN" >> "$GITHUB_ENV"
+        [[ -n "$INPUT_URL" ]]   && echo "DEVHELM_API_URL=$INPUT_URL"     >> "$GITHUB_ENV"
+        [[ -n "$INPUT_ORG" ]]   && echo "DEVHELM_ORG_ID=$INPUT_ORG"      >> "$GITHUB_ENV"
+        [[ -n "$INPUT_WS" ]]    && echo "DEVHELM_WORKSPACE_ID=$INPUT_WS" >> "$GITHUB_ENV"
+        exit 0
+
+    - name: Verify connection
+      if: inputs.verify-connection == 'true' && inputs.api-token != ''
+      shell: bash
+      run: |
+        echo "Verifying DevHelm API connection..."
+        devhelm auth me --output json
